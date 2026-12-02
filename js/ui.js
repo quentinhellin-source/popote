@@ -107,9 +107,18 @@ function metaChips(r) {
   if (cu) out.push(`${flag(cu[1])} ${esc(cu[0])}`);
   return out;
 }
+/* Image d'une recette, avec vignette emoji si pas de photo */
+const imgOf = r => r.img || (DB.byId.get(r.id) || {}).img || '';
+function thumb(r, cls, size) {
+  const src = imgOf(r);
+  const emo = r.emoji || (DB.byId.get(r.id) || {}).emoji || '🍽️';
+  const s = src && r.src === 'mealdb' && size ? src + '/' + size : src;
+  return `<div class="phw ${cls}" data-emo="${esc(emo)}">${src ? `<img loading="lazy" src="${esc(s)}" alt="" onerror="if(this.dataset.f){this.remove()}else{this.dataset.f=1;this.src='${esc(src)}'}">` : ''}</div>`;
+}
 function cardHTML(r, extra = '') {
   const fav = F('favorites') ? `<span class="heart" data-fav="${r.id}">${S.favorites[r.id] ? '❤️' : '🤍'}</span>` : '';
-  return `<button class="rc" data-open="${r.id}">${extra}<img class="ph" loading="lazy" src="${esc(r.img)}${r.src === 'mealdb' ? '/medium' : ''}" alt="" onerror="this.onerror=null;this.src='${esc(r.img)}'">${fav}<div class="rt" data-rid="${r.id}">${esc(titleFr(r))}</div><div class="rm">${metaChips(r).map(x => `<span>${x}</span>`).join('')}</div></button>`;
+  const star = r.src === 'classic' ? '<span class="classic-badge">⭐ Classique</span>' : '';
+  return `<button class="rc" data-open="${r.id}">${extra}${thumb(r, 'ph', 'medium')}${star}${fav}<div class="rt" data-rid="${r.id}">${esc(titleFr(r))}</div><div class="rm">${metaChips(r).map(x => `<span>${x}</span>`).join('')}</div></button>`;
 }
 function mountGrid(container, list, { onOpen, badge } = {}) {
   let shown = 0; const STEP = 30;
@@ -141,6 +150,8 @@ function criteriaHTML(c, showAllCuisines) {
   const cuis = cuisineList(); const top = showAllCuisines ? cuis : cuis.slice(0, 14);
   const tag = (arr, name) => arr.map((t, i) => `<button class="chip on" data-rm="${name}" data-i="${i}">${esc(t)} <span class="x">✕</span></button>`).join('');
   return `
+  <div class="label">Style de plat</div>
+  <div class="chips">${DISH_STYLES.map(s => `<button class="chip ${c.styles.includes(s.id) ? 'on' : ''}" data-style="${s.id}">${s.emoji} ${s.label}</button>`).join('')}</div>
   <div class="label">J’ai envie de…</div>
   <div class="chips">${DISH_TYPES.map(t => `<button class="chip ${c.types.includes(t.id) ? 'on' : ''}" data-type="${t.id}">${t.emoji} ${t.label}</button>`).join('')}</div>
   <div class="label">Cuisine</div>
@@ -159,12 +170,14 @@ function criteriaHTML(c, showAllCuisines) {
 }
 function bindCriteria(box, c, onChange) {
   let allCui = false;
+  if (!c.styles) c.styles = [];
   const draw = () => { box.innerHTML = criteriaHTML(c, allCui); };
   draw();
   box.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
     if (d.type) { const i = c.types.indexOf(d.type); i >= 0 ? c.types.splice(i, 1) : c.types.push(d.type); if (d.type !== 'main' && ['dessert', 'breakfast', 'starter', 'side'].includes(d.type)) c.types = c.types.filter(t => t !== 'main'); }
+    else if (d.style) { const i = c.styles.indexOf(d.style); i >= 0 ? c.styles.splice(i, 1) : c.styles.push(d.style); }
     else if (d.cui) { const i = c.cuisines.indexOf(d.cui); i >= 0 ? c.cuisines.splice(i, 1) : c.cuisines.push(d.cui); }
     else if (d.morecui) allCui = true;
     else if (d.time !== undefined) c.maxTime = +d.time;
@@ -195,7 +208,7 @@ function splitSteps(text) {
   return lines;
 }
 async function stepsFr(r) {
-  if (!F('translate')) return null;
+  if (!F('translate') || r.fr) return null;
   const k = 'ins:' + r.id;
   const c = await idb.get(k).catch(() => null); if (c) return c;
   if (!navigator.onLine) return null;
@@ -219,7 +232,7 @@ function openRecipe(r, opts = {}) {
   const drawSteps = () => splitSteps(showVO || !frSteps ? r.instr : frSteps).map(s => `<li>${esc(s)}</li>`).join('');
   const cu = cuisineOf(r); const fr = titleFr(r);
   sh.body.innerHTML = `
-    <div class="rhero"><img src="${esc(r.img)}" alt="">${F('favorites') ? `<button class="heart" data-fav="1">${S.favorites[r.id] ? '❤️' : '🤍'}</button>` : ''}</div>
+    <div class="rhero">${thumb(r, 'rimg')}${F('favorites') ? `<button class="heart" data-fav="1">${S.favorites[r.id] ? '❤️' : '🤍'}</button>` : ''}</div>
     <div class="rtitle" data-rt>${esc(fr)}</div>
     ${fr !== r.name ? `<div style="color:var(--muted);font-size:13px" data-rto>${esc(r.name)}</div>` : '<div style="color:var(--muted);font-size:13px" data-rto></div>'}
     <div class="rmeta">
@@ -231,7 +244,7 @@ function openRecipe(r, opts = {}) {
     <div class="label" style="margin-top:6px">Ingrédients</div>
     <div class="ings" data-ings>${drawIngs()}</div>
     <div class="row" style="justify-content:space-between;margin:22px 0 10px"><div class="label" style="margin:0">Préparation</div>
-      ${F('translate') ? `<div class="seg" style="width:150px"><button data-vo="0" class="on">FR</button><button data-vo="1">VO</button></div>` : ''}</div>
+      ${F('translate') && !r.fr ? `<div class="seg" style="width:150px"><button data-vo="0" class="on">FR</button><button data-vo="1">VO</button></div>` : ''}</div>
     <ol class="steps" data-steps>${drawSteps()}</ol>
     ${F('video') && r.yt ? `<a class="btn ghost block" style="margin-top:8px;text-decoration:none" href="${esc(r.yt)}" target="_blank" rel="noopener">▶︎ Voir la vidéo</a>` : ''}
     <div style="height:20px"></div>`;
@@ -325,7 +338,7 @@ function addToListFlow(meals, after) {
 function mealRow(m) {
   const r = m.recipe;
   return `<div class="meal ${m.cooked ? 'cooked' : ''}" data-meal="${m.id}">
-    <img src="${esc(r.img)}${r.src === 'mealdb' ? '/small' : ''}" onerror="this.onerror=null;this.src='${esc(r.img)}'" alt="" loading="lazy">
+    ${thumb(r, 'mthumb', 'small')}
     <div class="mi"><div class="mt" data-rid="${r.id}">${esc(titleFr(r))}</div>
       <div class="mm"><span>👥 ${m.servings}</span>${F('times') ? `<span>⏱ ${r.est ? '~' : ''}${r.time} min</span>` : ''}${F('slots') && m.slot ? `<span>${m.slot === 'midi' ? '☀️ ' + esc(T('lunch')) : '🌙 ' + esc(T('dinner'))}</span>` : ''}${m.inList ? '<span>🛒 sur la liste</span>' : ''}${m.cooked ? '<span>✓ cuisiné</span>' : ''}</div></div>
     <div class="acts">${m.date && !m.cooked ? `<button class="pill" data-post="${m.id}" title="Reporter au lendemain">${I.next}</button>` : ''}<button class="pill" data-menu="${m.id}">${I.dots}</button></div></div>`;
@@ -438,7 +451,7 @@ function startWizard({ count, date, replace }) {
       sh.head.textContent = 'Votre semaine';
       const opts = Array.from({ length: 14 }, (_, i) => addDays(mondayOf(W.start), i));
       sh.body.innerHTML = `${prog()}
-        ${W.dishes.map((d, i) => `<div class="pickrow"><img src="${esc(d.recipe.img)}" alt=""><div class="pi"><div data-rid="${d.recipe.id}">${esc(titleFr(d.recipe))}</div>
+        ${W.dishes.map((d, i) => `<div class="pickrow">${thumb(d.recipe, 'pthumb', 'small')}<div class="pi"><div data-rid="${d.recipe.id}">${esc(titleFr(d.recipe))}</div>
           <div style="font-size:12px;color:var(--muted);font-weight:500;margin-top:3px">👥 ${d.servings} · <button class="link" data-change="${i}" style="font-size:12px">Changer</button></div></div>
           <select data-day="${i}"><option value="">📌 Sans jour</option>${opts.map(o => `<option value="${o}" ${d.date === o ? 'selected' : ''}>${dayLabel(o)} ${o === today() ? '(auj.)' : ''}</option>`).join('')}</select></div>`).join('')}
         <label class="check" style="margin-top:14px"><span style="flex:1"><b>🛒 Ajouter les ingrédients aux courses</b><div style="font-size:12.5px;color:var(--muted)">Classés par rayon pour ${esc(T('storeName'))}</div></span><span class="toggle"><input type="checkbox" data-tolist ${W.toList !== false ? 'checked' : ''}><span></span></span></label>`;
@@ -532,14 +545,15 @@ function startWizard({ count, date, replace }) {
 function renderRecipes() {
   const c = recState.c;
   const favs = Object.values(S.favorites);
-  const nFilters = c.types.length + c.cuisines.length + (c.maxTime ? 1 : 0) + (c.easy ? 1 : 0) + c.include.length + c.exclude.length;
+  const nFilters = c.types.length + (c.styles || []).length + c.cuisines.length + (c.maxTime ? 1 : 0) + (c.easy ? 1 : 0) + c.include.length + c.exclude.length;
   $('#view').innerHTML = `
     <div class="hdr"><div><div class="sub">${DB.recipes.length ? DB.recipes.length + ' recettes en ligne' : ''}</div><h1>${esc(T('recipesTitle'))}</h1></div></div>
     <div class="search"><input class="field" data-q placeholder="Rechercher : poulet, curry, pâtes…" value="${esc(c.keyword)}" enterkeyhint="search">${I.search.replace('<svg', '<svg')}</div>
     <div class="wrap row" style="gap:8px;margin-bottom:6px">
       ${F('favorites') ? `<div class="seg" style="flex:1"><button data-mode="explore" class="${recState.mode === 'explore' ? 'on' : ''}">Explorer</button><button data-mode="fav" class="${recState.mode === 'fav' ? 'on' : ''}">❤️ Favoris (${favs.length})</button></div>` : '<div style="flex:1"></div>'}
       <button class="chip ${nFilters ? 'on' : ''}" data-filters>⚙︎ Filtres${nFilters ? ' · ' + nFilters : ''}</button></div>
-    <div class="wrap chips scroll" style="margin-top:6px">${DISH_TYPES.filter(t => t.id !== 'main').map(t => `<button class="chip ${c.types.includes(t.id) ? 'on' : ''}" data-qt="${t.id}">${t.emoji} ${t.label}</button>`).join('')}</div>
+    <div class="wrap chips scroll" style="margin-top:6px">${DISH_STYLES.map(s => `<button class="chip ${(c.styles || []).includes(s.id) ? 'on' : ''}" data-qs="${s.id}">${s.emoji} ${s.label}</button>`).join('')}</div>
+    <div class="wrap chips scroll">${DISH_TYPES.filter(t => t.id !== 'main').map(t => `<button class="chip ${c.types.includes(t.id) ? 'on' : ''}" data-qt="${t.id}">${t.emoji} ${t.label}</button>`).join('')}</div>
     <div data-body></div>`;
   drawRecipeResults();
 }
@@ -551,7 +565,7 @@ function drawRecipeResults() {
   }
   const c = { ...recState.c, favOnly: recState.mode === 'fav' };
   const list = searchLocal(c);
-  box.innerHTML = `<div class="count"><span>${list.length} recette${list.length > 1 ? 's' : ''}</span></div><div data-g></div>`;
+  box.innerHTML = `<div class="count"><span>${list.length} recette${list.length > 1 ? 's' : ''}${DB.loading ? ' · chargement des autres…' : ''}</span></div><div data-g></div>`;
   if (!list.length) box.querySelector('[data-g]').innerHTML = `<div class="loader">${recState.mode === 'fav' && !Object.keys(S.favorites).length ? 'Touchez 🤍 sur une recette pour l’ajouter aux favoris.' : 'Aucune recette ne correspond.'}</div>`;
   else mountGrid(box.querySelector('[data-g]'), list, { onOpen: r => openRecipe(r, { mode: 'browse' }) });
 }
@@ -559,6 +573,7 @@ $('#view').addEventListener('click', e => {
   if (view !== 'recipes') return;
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.mode) { recState.mode = d.mode; renderRecipes(); }
+  else if (d.qs) { const c = recState.c; c.styles = c.styles || []; const i = c.styles.indexOf(d.qs); i >= 0 ? c.styles.splice(i, 1) : c.styles.push(d.qs); b.classList.toggle('on'); drawRecipeResults(); }
   else if (d.qt) { const c = recState.c; const i = c.types.indexOf(d.qt); i >= 0 ? c.types.splice(i, 1) : c.types.push(d.qt); b.classList.toggle('on'); drawRecipeResults(); }
   else if (d.filters !== undefined) {
     const sh = openSheet({ title: 'Filtres', full: true, onClose: () => renderRecipes() });
@@ -759,7 +774,8 @@ function renderSettings() {
 
     <div class="gtitle">Sources de recettes</div>
     <div class="group">
-      <div class="srow"><span class="sl">TheMealDB<small>${DB.recipes.length} recettes avec photos${upd ? ' · mises à jour le ' + upd.toLocaleDateString('fr-BE') : ''}</small></span><button class="btn sm soft" data-refresh>${DB.loading ? '…' : 'Actualiser'}</button></div>
+      <div class="srow"><span class="sl">⭐ Classiques belges & français<small>${CLASSICS.length} recettes simples, écrites en français</small></span></div>
+      <div class="srow"><span class="sl">TheMealDB (monde entier)<small>${DB.recipes.length - CLASSICS.length} recettes avec photos${upd ? ' · mises à jour le ' + upd.toLocaleDateString('fr-BE') : ''}</small></span><button class="btn sm soft" data-refresh>${DB.loading ? '…' : 'Actualiser'}</button></div>
       ${st.features.spoon ? `<div class="srow"><span class="sl">Clé Spoonacular<small><a href="https://spoonacular.com/food-api/console#Dashboard" target="_blank" rel="noopener" class="link">Créer une clé gratuite</a> (150 recherches/jour)</small></span><input type="password" data-spoonkey value="${esc(st.spoonKey)}" placeholder="clé API"></div>` : ''}
     </div>
 
@@ -833,9 +849,11 @@ async function importData(file) {
 /* ---------- Démarrage ---------- */
 on('db', () => { if (view === 'recipes') renderRecipes(); if (view === 'settings') { const y = $('#view').scrollTop; renderSettings(); $('#view').scrollTop = y; } if (DB.error) toast(DB.error); });
 on('dbprogress', () => { const i = $('.bar i'); if (i) i.style.width = Math.round(DB.progress * 100) + '%'; });
-window.addEventListener('online', () => { if (!DB.recipes.length) loadRecipes(); TR.failed = 0; TR.kick(); });
+window.addEventListener('online', () => { if (DB.recipes.length <= CLASSICS.length) loadRecipes(); loadClassicImages(); TR.failed = 0; TR.kick(); });
 applyTheme();
 render();
 setTimeout(() => { const s = $('#splash'); s.style.opacity = 0; setTimeout(() => s.remove(), 400); }, 250);
 loadRecipes();
+loadClassicImages();
+on('cimg', () => { if (view === 'recipes') drawRecipeResults(); else if (view === 'week') renderWeek(); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
