@@ -117,7 +117,7 @@ function thumb(r, cls, size) {
 }
 function cardHTML(r, extra = '') {
   const fav = F('favorites') ? `<span class="heart" data-fav="${r.id}">${S.favorites[r.id] ? '❤️' : '🤍'}</span>` : '';
-  const star = r.src === 'classic' ? '<span class="classic-badge">⭐ Classique</span>' : '';
+  const star = r.src === 'classic' ? '<span class="classic-badge">⭐ Classique</span>' : r.src === 'mine' ? '<span class="classic-badge mine">📝 Ma recette</span>' : r.src === 'wikibooks' ? '<span class="classic-badge web">🌐 En ligne</span>' : '';
   return `<button class="rc" data-open="${r.id}">${extra}${thumb(r, 'ph', 'medium')}${star}${fav}<div class="rt" data-rid="${r.id}">${esc(titleFr(r))}</div><div class="rm">${metaChips(r).map(x => `<span>${x}</span>`).join('')}</div></button>`;
 }
 function mountGrid(container, list, { onOpen, badge } = {}) {
@@ -247,6 +247,10 @@ function openRecipe(r, opts = {}) {
       ${F('translate') && !r.fr ? `<div class="seg" style="width:150px"><button data-vo="0" class="on">FR</button><button data-vo="1">VO</button></div>` : ''}</div>
     <ol class="steps" data-steps>${drawSteps()}</ol>
     ${F('video') && r.yt ? `<a class="btn ghost block" style="margin-top:8px;text-decoration:none" href="${esc(r.yt)}" target="_blank" rel="noopener">▶︎ Voir la vidéo</a>` : ''}
+    <div class="row" style="gap:8px;margin-top:16px;flex-wrap:wrap">
+      <button class="btn ghost sm" data-edit>✏️ ${r.src === 'mine' ? 'Modifier la recette' : 'Modifier / garder dans mes recettes'}</button>
+      ${r.src === 'mine' ? '<button class="btn ghost sm" data-del style="color:#D23B3B">🗑 Supprimer</button>' : ''}</div>
+    ${r.src === 'wikibooks' && r.link ? `<p style="font-size:12px;color:var(--muted);margin-top:12px">Recette trouvée sur <a href="${esc(r.link)}" target="_blank" rel="noopener" style="color:inherit">Wikilivres</a> (licence CC BY-SA).</p>` : ''}
     <div style="height:20px"></div>`;
   const ingBox = sh.body.querySelector('[data-ings]'), stepBox = sh.body.querySelector('[data-steps]');
   const refreshIngs = () => { ingBox.innerHTML = drawIngs(); };
@@ -263,6 +267,16 @@ function openRecipe(r, opts = {}) {
       if (meal) { setMealServings(meal.id, servings); if (view === 'week') render(); }
     } else if (b.dataset.fav) { toggleFav(r.id); b.textContent = S.favorites[r.id] ? '❤️' : '🤍'; }
     else if (b.dataset.vo !== undefined) { showVO = b.dataset.vo === '1'; $$('[data-vo]', sh.body).forEach(x => x.classList.toggle('on', x === b)); stepBox.innerHTML = drawSteps(); }
+    else if (b.dataset.edit !== undefined) {
+      openRecipeEditor({ ...r, _steps: frSteps }, rec => {
+        sh.close();
+        if (meal) { // le plat prévu suit la recette modifiée (et la liste de courses aussi)
+          const was = meal.inList; if (was) removeMealFromList(meal.id, true);
+          meal.recipe = snapshotRecipe(rec); if (was) addMealToList(meal); save(); render();
+        }
+        openRecipe(rec, { ...opts, meal });
+      });
+    } else if (b.dataset.del !== undefined) confirmSheet('Supprimer « ' + titleFr(r) + ' » de vos recettes ?', 'Supprimer', () => { deleteMine(r.id); sh.close(); render(); toast('Recette supprimée'); }, true);
   };
   // Pied selon le mode
   if (mode === 'pick') {
@@ -283,6 +297,89 @@ function openRecipe(r, opts = {}) {
   return sh;
 }
 const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+
+/* ---------- Chercher un plat précis (app + en ligne + création) ---------- */
+const findBar = (q, attr = 'data-findq') => `<div class="search" style="margin:0"><input class="field" ${attr} value="${esc(q || '')}" placeholder="Nom d’un plat : croque-monsieur, couscous…" enterkeyhint="search" autocomplete="off">${I.search}</div>`;
+function mountFinder(box, q, { onOpen, bleed }) {
+  const local = searchByName(q).slice(0, 60);
+  const g = bleed ? 'style="margin:0 -16px"' : '';
+  box.innerHTML = `${local.length ? `<div class="sec-title">📱 Dans l’app <small style="font-weight:600;color:var(--muted)">${local.length}</small></div><div data-loc ${g}></div>` : ''}
+    <div class="sec-title">🌐 Trouvé en ligne</div><div data-onl ${g}><div class="loader">Recherche de « ${esc(q)} » en ligne…</div></div>
+    <div class="finder-box" style="text-align:center;margin-top:18px"><b>Pas ce que vous cherchez ?</b><p>Créez la recette en 30 secondes : tapez ou collez la liste d’ingrédients (depuis n’importe quel site ou livre). Elle sera rangée par rayon dans la liste de courses.</p>
+      <button class="btn block" data-create style="margin-top:10px">✍️ Créer ma recette « ${esc(q)} »</button></div><div style="height:16px"></div>`;
+  if (local.length) mountGrid(box.querySelector('[data-loc]'), local, { onOpen });
+  box.querySelector('[data-create]').onclick = () => openRecipeEditor({ name: q, nameFr: q, ings: [] }, onOpen);
+  const ob = box.querySelector('[data-onl]');
+  searchOnline(q).then(list => {
+    if (!document.body.contains(ob)) return;
+    const seen = new Set(local.map(r => norm(titleFr(r))));
+    list = list.filter(r => !seen.has(norm(titleFr(r))));
+    if (!list.length) ob.innerHTML = `<div class="loader" style="padding:12px">Rien trouvé en ligne pour « ${esc(q)} ». Essayez un autre nom, ou créez la recette ci-dessous.</div>`;
+    else mountGrid(ob, list, { onOpen });
+  }).catch(() => { ob.innerHTML = '<div class="loader" style="padding:12px">Pas de connexion : la recherche en ligne est indisponible pour le moment.</div>'; });
+}
+function openFinderSheet(q, onOpen) {
+  const sh = openSheet({ full: true, title: '🔎 Chercher un plat' });
+  sh.body.innerHTML = `${findBar(q)}<div data-fres></div>`;
+  const inp = sh.body.querySelector('[data-findq]');
+  const run = () => { const v = inp.value.trim(); if (v.length < 2) return; inp.blur(); mountFinder(sh.body.querySelector('[data-fres]'), v, { onOpen: r => onOpen(r, sh), bleed: true }); };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  if (q && q.trim().length >= 2) run(); else setTimeout(() => inp.focus(), 350);
+  return sh;
+}
+
+/* ---------- Créer / modifier une recette ---------- */
+function openRecipeEditor(init, onSaved) {
+  init = init || {};
+  const isMine = init.src === 'mine';
+  let serv = init.serv || S.settings.servings;
+  const sh = openSheet({ full: true, title: isMine ? 'Modifier la recette' : init.id ? 'Modifier la recette' : 'Nouvelle recette' });
+  const ingText = init.ings && init.ings.length ? recipeToLines(init) : '';
+  const stepsText = init._steps || init.instr || '';
+  sh.body.innerHTML = `
+    <div class="label" style="margin-top:2px">Nom du plat</div>
+    <input class="field" data-en value="${esc(init.id || init.name ? titleFr(init) || init.name : '')}" placeholder="ex : Saucisses, purée et compote">
+    <div class="serv"><div><b>Pour combien de personnes ?</b><div style="font-size:12px;color:var(--muted)">Les quantités ci-dessous sont pour ce nombre</div></div>
+      <div class="stepper"><button data-s="-1">−</button><b data-sv>${serv}</b><button data-s="1">+</button></div></div>
+    <div class="label">Ingrédients <span style="font-weight:500;text-transform:none;letter-spacing:0">— un par ligne</span></div>
+    <textarea class="field" data-ei rows="8" placeholder="500 g de pommes de terre&#10;4 saucisses&#10;1 pot de compote&#10;20 cl de lait&#10;sel, poivre">${esc(ingText)}</textarea>
+    <p style="font-size:12.5px;color:var(--muted);margin:6px 2px 0">💡 Vous pouvez copier-coller la liste d’ingrédients d’un site de recettes.</p>
+    <div data-prev style="margin-top:8px"></div>
+    <div class="label">Préparation <span style="font-weight:500;text-transform:none;letter-spacing:0">— facultatif, une étape par ligne</span></div>
+    <textarea class="field" data-es rows="6" placeholder="Cuire les pommes de terre…">${esc(stepsText)}</textarea>
+    <div style="height:16px"></div>`;
+  const ta = sh.body.querySelector('[data-ei]'), prev = sh.body.querySelector('[data-prev]');
+  const aisleName = id => { const a = S.settings.aisles.find(x => x.id === id); return a ? a.emoji + ' ' + a.name : '🛒 Divers'; };
+  const drawPrev = () => {
+    const ings = parseIngredientText(ta.value, serv);
+    if (!ings.length) { prev.innerHTML = ''; return ings; }
+    const rows = scaledIngredients({ ings, serv }, serv);
+    prev.innerHTML = `<div style="font-size:12.5px;font-weight:700;color:var(--muted);margin:4px 2px">Aperçu — ${rows.length} ingrédient${rows.length > 1 ? 's' : ''} reconnu${rows.length > 1 ? 's' : ''}</div>` +
+      rows.map(i => `<div class="prev-ing"><span>${i.emoji}</span><b style="font-weight:600">${esc(cap(i.fr))}</b><span class="q">${esc(i.qty)}</span><span class="a">${esc(aisleName(i.aisle))}</span></div>`).join('');
+    return ings;
+  };
+  drawPrev();
+  let pt; ta.addEventListener('input', () => { clearTimeout(pt); pt = setTimeout(drawPrev, 250); });
+  sh.body.addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (!b) return; serv = clamp(serv + +b.dataset.s, 1, 20); sh.body.querySelector('[data-sv]').textContent = serv; drawPrev(); });
+  if (!init._steps && init.id && !init.fr && F('translate')) idb.get('ins:' + init.id).then(t => { const st = sh.body.querySelector('[data-es]'); if (t && st && st.value === stepsText) st.value = t; }).catch(() => { });
+  sh.setFoot(`<button class="btn block green" data-save>✓ Enregistrer dans mes recettes</button>`);
+  sh.foot.querySelector('[data-save]').onclick = () => {
+    const name = sh.body.querySelector('[data-en]').value.trim();
+    const ings = parseIngredientText(ta.value, serv);
+    if (!name) { toast('Donnez un nom au plat'); sh.body.querySelector('[data-en]').focus(); return; }
+    if (!ings.length) { toast('Ajoutez au moins un ingrédient'); ta.focus(); return; }
+    const instr = sh.body.querySelector('[data-es]').value.trim();
+    const rec = saveMine({
+      id: isMine ? init.id : 'u' + uid(), src: 'mine', name, nameFr: name, fr: true, cat: init.cat || 'Plat', area: init.area || '',
+      img: init.id ? imgOf(init) : '', emoji: init.emoji && init.emoji !== '🌐' ? init.emoji : '📝', instr, tags: 'perso', yt: init.yt || '', link: init.link || '',
+      ings, serv, time: init.time || estimateTime(instr, ings.length), est: init.time ? !!init.est : true
+    });
+    sh.close(); toast('📝 Recette enregistrée dans « Mes recettes »');
+    onSaved && setTimeout(() => onSaved(rec), 60);
+  };
+  if (!init.id && !init.name) setTimeout(() => sh.body.querySelector('[data-en]').focus(), 350);
+  else if (!ingText) setTimeout(() => ta.focus(), 350);
+}
 
 /* Choix d'un jour */
 function dayPicker(title, cb, current) {
@@ -428,7 +525,11 @@ function startWizard({ count, date, replace }) {
       ensure(); const d = W.dishes[W.i];
       if (!d.c) d.c = W.i > 0 && W.dishes[W.i - 1].c && W.sameAsPrev ? JSON.parse(JSON.stringify(W.dishes[W.i - 1].c)) : newCriteria();
       sh.head.textContent = W.replace ? 'Remplacer le plat' : W.single ? 'Ajouter un plat' : `Plat ${W.i + 1} sur ${W.count}`;
-      sh.body.innerHTML = `${prog()}<div style="font-size:15px;color:var(--muted)">Qu’est-ce qui vous ferait envie${W.single ? '' : ' pour ce plat'} ?</div>
+      sh.body.innerHTML = `${prog()}
+        <div class="finder-box" style="margin-top:0"><div style="font-weight:800;font-size:15px;margin:0 2px 8px">🔎 Vous savez déjà ce que vous voulez ?</div>
+          <div class="row" style="gap:8px"><div style="flex:1">${findBar('', 'data-wfind')}</div><button class="btn sm" data-wgo style="height:48px;flex:none">Chercher</button></div>
+          <p>Dans l’app et en ligne. Introuvable ? Vous pourrez créer la recette vous-même.</p></div>
+        <div style="font-size:15px;color:var(--muted);margin-top:16px">…ou dites-nous ce qui vous ferait envie${W.single ? '' : ' pour ce plat'} :</div>
         ${W.i > 0 && !W.single ? `<button class="chip" style="margin-top:10px" data-prev>↺ Mêmes critères que le plat ${W.i}</button>` : ''}
         <div data-crit></div><div style="height:12px"></div>`;
       bindCriteria(sh.body.querySelector('[data-crit]'), d.c, updateCount);
@@ -516,11 +617,19 @@ function startWizard({ count, date, replace }) {
     else if (d.go !== undefined) { ensure(); W.dishes.forEach(x => x.servings = W.servings); W.step = 'criteria'; draw(); }
     else if (d.prev !== undefined) { W.dishes[W.i].c = JSON.parse(JSON.stringify(W.dishes[W.i - 1].c)); W.sameAsPrev = true; draw(); }
     else if (d.res !== undefined) showResults();
+    else if (d.wgo !== undefined) findDish();
     else if (d.rand !== undefined) randomPick();
     else if (d.back !== undefined) { W.step = 'criteria'; draw(); }
     else if (d.change !== undefined) { W.i = +d.change; W.step = 'criteria'; draw(); }
     else if (d.done !== undefined) finish();
   };
+  function findDish() {
+    const inp = sh.body.querySelector('[data-wfind]'); const q = inp ? inp.value.trim() : '';
+    if (inp) inp.blur();
+    const d = W.dishes[W.i];
+    openFinderSheet(q, (r, fsh) => openRecipe(r, { mode: 'pick', servings: d.servings, onPick: (rec, serv) => { fsh.close(); pick(rec, serv); } }));
+  }
+  sh.body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.wfind !== undefined) { e.preventDefault(); findDish(); } });
   sh.body.addEventListener('click', handler); sh.foot.addEventListener('click', handler); sh.el.querySelector('.sh').addEventListener('click', handler);
   sh.body.addEventListener('change', e => {
     if (e.target.dataset.sort !== undefined) { W.dishes[W.i].c.sort = e.target.value; results = searchLocal(W.dishes[W.i].c, results); draw(); }
@@ -547,10 +656,10 @@ function renderRecipes() {
   const favs = Object.values(S.favorites);
   const nFilters = c.types.length + (c.styles || []).length + c.cuisines.length + (c.maxTime ? 1 : 0) + (c.easy ? 1 : 0) + c.include.length + c.exclude.length;
   $('#view').innerHTML = `
-    <div class="hdr"><div><div class="sub">${DB.recipes.length ? DB.recipes.length + ' recettes en ligne' : ''}</div><h1>${esc(T('recipesTitle'))}</h1></div></div>
+    <div class="hdr"><div><div class="sub">${DB.recipes.length ? DB.recipes.length + ' recettes' : ''}</div><h1>${esc(T('recipesTitle'))}</h1></div><button class="iconbtn" data-newrec aria-label="Créer une recette">${I.plus}</button></div>
     <div class="search"><input class="field" data-q placeholder="Rechercher : poulet, curry, pâtes…" value="${esc(c.keyword)}" enterkeyhint="search">${I.search.replace('<svg', '<svg')}</div>
     <div class="wrap row" style="gap:8px;margin-bottom:6px">
-      ${F('favorites') ? `<div class="seg" style="flex:1"><button data-mode="explore" class="${recState.mode === 'explore' ? 'on' : ''}">Explorer</button><button data-mode="fav" class="${recState.mode === 'fav' ? 'on' : ''}">❤️ Favoris (${favs.length})</button></div>` : '<div style="flex:1"></div>'}
+      ${F('favorites') ? `<div class="seg" style="flex:1"><button data-mode="explore" class="${recState.mode === 'explore' ? 'on' : ''}">Explorer</button><button data-mode="fav" class="${recState.mode === 'fav' ? 'on' : ''}">❤️ ${favs.length}</button><button data-mode="mine" class="${recState.mode === 'mine' ? 'on' : ''}">📝 ${Object.keys(S.mine || {}).length}</button></div>` : '<div style="flex:1"></div>'}
       <button class="chip ${nFilters ? 'on' : ''}" data-filters>⚙︎ Filtres${nFilters ? ' · ' + nFilters : ''}</button></div>
     <div class="wrap chips scroll" style="margin-top:6px">${DISH_STYLES.map(s => `<button class="chip ${(c.styles || []).includes(s.id) ? 'on' : ''}" data-qs="${s.id}">${s.emoji} ${s.label}</button>`).join('')}</div>
     <div class="wrap chips scroll">${DISH_TYPES.filter(t => t.id !== 'main').map(t => `<button class="chip ${c.types.includes(t.id) ? 'on' : ''}" data-qt="${t.id}">${t.emoji} ${t.label}</button>`).join('')}</div>
@@ -564,9 +673,20 @@ function drawRecipeResults() {
     return;
   }
   const c = { ...recState.c, favOnly: recState.mode === 'fav' };
-  const list = searchLocal(c);
-  box.innerHTML = `<div class="count"><span>${list.length} recette${list.length > 1 ? 's' : ''}${DB.loading ? ' · chargement des autres…' : ''}</span></div><div data-g></div>`;
-  if (!list.length) box.querySelector('[data-g]').innerHTML = `<div class="loader">${recState.mode === 'fav' && !Object.keys(S.favorites).length ? 'Touchez 🤍 sur une recette pour l’ajouter aux favoris.' : 'Aucune recette ne correspond.'}</div>`;
+  const mine = recState.mode === 'mine';
+  const kw = (c.keyword || '').trim();
+  let list;
+  if (mine) list = searchLocal({ ...c, favOnly: false }, Object.values(S.mine || {}));
+  else if (kw.length >= 2) { // le nom du plat d'abord (tous les mots), puis les autres correspondances
+    const words = queryWords(kw);
+    const named = searchLocal({ ...c, keyword: '' }).map(r => [r, scoreRecipe(r, words)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+    const set = new Set(named);
+    list = named.concat(searchLocal(c).filter(r => !set.has(r)));
+  } else list = searchLocal(c);
+  box.innerHTML = `${kw.length >= 2 && !mine ? `<div style="padding:0 16px 8px"><button class="btn soft block" data-online>🌐 Chercher « ${esc(kw)} » en ligne aussi</button></div>` : ''}
+    ${mine ? `<div style="padding:0 16px 8px"><button class="btn soft block" data-newrec>✍️ Créer une recette</button></div>` : ''}
+    <div class="count"><span>${list.length} recette${list.length > 1 ? 's' : ''}${DB.loading ? ' · chargement des autres…' : ''}</span></div><div data-g></div>`;
+  if (!list.length) box.querySelector('[data-g]').innerHTML = `<div class="loader">${recState.mode === 'fav' && !Object.keys(S.favorites).length ? 'Touchez 🤍 sur une recette pour l’ajouter aux favoris.' : mine ? 'Vos recettes créées ou modifiées apparaîtront ici.<br>Touchez ✏️ sur n’importe quelle recette pour l’adapter.' : 'Aucune recette ne correspond.'}</div>`;
   else mountGrid(box.querySelector('[data-g]'), list, { onOpen: r => openRecipe(r, { mode: 'browse' }) });
 }
 $('#view').addEventListener('click', e => {
@@ -582,7 +702,10 @@ $('#view').addEventListener('click', e => {
     sh.setFoot(`<button class="btn ghost" style="flex:1" data-reset>Réinitialiser</button><button class="btn" style="flex:1" data-ok>Voir les recettes</button>`);
     sh.foot.onclick = ev => { if (ev.target.closest('[data-reset]')) { recState.c = newCriteria(); recState.c.types = []; sh.close(); } else if (ev.target.closest('[data-ok]')) sh.close(); };
   } else if (d.reload !== undefined) { loadRecipes(true); drawRecipeResults(); }
+  else if (d.online !== undefined) openFinderSheet(recState.c.keyword.trim(), r => openRecipe(r, { mode: 'browse' }));
+  else if (d.newrec !== undefined) openRecipeEditor(null, r => openRecipe(r, { mode: 'browse' }));
 });
+on('mine', () => { if (view === 'recipes') { const y = $('#view').scrollTop; renderRecipes(); $('#view').scrollTop = y; } });
 let qTimer;
 $('#view').addEventListener('input', e => {
   if (view === 'recipes' && e.target.dataset.q !== undefined) { recState.c.keyword = e.target.value; clearTimeout(qTimer); qTimer = setTimeout(drawRecipeResults, 200); }
@@ -775,7 +898,9 @@ function renderSettings() {
     <div class="gtitle">Sources de recettes</div>
     <div class="group">
       <div class="srow"><span class="sl">⭐ Classiques belges & français<small>${CLASSICS.length} recettes simples, écrites en français</small></span></div>
-      <div class="srow"><span class="sl">TheMealDB (monde entier)<small>${DB.recipes.length - CLASSICS.length} recettes avec photos${upd ? ' · mises à jour le ' + upd.toLocaleDateString('fr-BE') : ''}</small></span><button class="btn sm soft" data-refresh>${DB.loading ? '…' : 'Actualiser'}</button></div>
+      <div class="srow"><span class="sl">🌐 Recherche en ligne<small>Wikilivres (livre de cuisine en français et en anglais), quand vous cherchez un plat précis</small></span></div>
+      <div class="srow"><span class="sl">📝 Mes recettes<small>${Object.keys(S.mine || {}).length} recette(s) créée(s) ou modifiée(s) par vous</small></span></div>
+      <div class="srow"><span class="sl">TheMealDB (monde entier)<small>${(DB.base || []).length} recettes avec photos${upd ? ' · mises à jour le ' + upd.toLocaleDateString('fr-BE') : ''}</small></span><button class="btn sm soft" data-refresh>${DB.loading ? '…' : 'Actualiser'}</button></div>
       ${st.features.spoon ? `<div class="srow"><span class="sl">Clé Spoonacular<small><a href="https://spoonacular.com/food-api/console#Dashboard" target="_blank" rel="noopener" class="link">Créer une clé gratuite</a> (150 recherches/jour)</small></span><input type="password" data-spoonkey value="${esc(st.spoonKey)}" placeholder="clé API"></div>` : ''}
     </div>
 
@@ -849,7 +974,7 @@ async function importData(file) {
 /* ---------- Démarrage ---------- */
 on('db', () => { if (view === 'recipes') renderRecipes(); if (view === 'settings') { const y = $('#view').scrollTop; renderSettings(); $('#view').scrollTop = y; } if (DB.error) toast(DB.error); });
 on('dbprogress', () => { const i = $('.bar i'); if (i) i.style.width = Math.round(DB.progress * 100) + '%'; });
-window.addEventListener('online', () => { if (DB.recipes.length <= CLASSICS.length) loadRecipes(); loadClassicImages(); TR.failed = 0; TR.kick(); });
+window.addEventListener('online', () => { if (!(DB.base || []).length) loadRecipes(); loadClassicImages(); TR.failed = 0; TR.kick(); });
 applyTheme();
 render();
 setTimeout(() => { const s = $('#splash'); s.style.opacity = 0; setTimeout(() => s.remove(), 400); }, 250);
