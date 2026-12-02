@@ -374,9 +374,64 @@ async function loadRecipes(force) {
   } else if (!cached && !navigator.onLine) DB.error = 'Hors ligne : connectez-vous une première fois pour charger les recettes.';
   DB.loading = false; DB.loaded = true; emit('db');
 }
+const CLASSICS = buildClassics();
 function setRecipes(list) {
-  DB.recipes = list; DB.byId = new Map(list.map(r => [r.id, r]));
+  DB.recipes = [...CLASSICS, ...list]; DB.byId = new Map(DB.recipes.map(r => [r.id, r]));
   for (const f of Object.values(S.favorites)) if (f && !DB.byId.has(f.id)) DB.byId.set(f.id, f);
+}
+setRecipes([]);
+
+/* Photos des classiques : récupérées une fois sur Wikipédia depuis le téléphone, puis gardées */
+async function loadClassicImages() {
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem('popote_cimg') || '{}'); } catch (e) { }
+  const apply = () => { for (const r of CLASSICS) if (cache[r.wiki]) r.img = cache[r.wiki]; };
+  apply();
+  const todo = [...new Set(CLASSICS.filter(r => !(r.wiki in cache)).map(r => r.wiki))];
+  if (!todo.length || !navigator.onLine) return;
+  for (const lang of ['fr', 'en']) {
+    const titles = todo.filter(t => lang === 'en' ? t.startsWith('en:') : !t.startsWith('en:')).map(t => t.replace(/^en:/, ''));
+    for (let i = 0; i < titles.length; i += 40) {
+      const chunk = titles.slice(i, i + 40);
+      try {
+        const url = `https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=640&titles=` + encodeURIComponent(chunk.join('|'));
+        const j = await (await fetch(url)).json();
+        const back = {};
+        for (const n of [...(j.query.normalized || []), ...(j.query.redirects || [])]) back[n.to] = back[n.from] || n.from;
+        const found = {};
+        for (const p of Object.values(j.query.pages || {})) if (p.thumbnail) { let t = p.title; let k = 0; while (back[t] && k++ < 3) t = back[t]; found[t] = p.thumbnail.source; found[p.title] = p.thumbnail.source; }
+        for (const t of chunk) cache[(lang === 'en' ? 'en:' : '') + t] = found[t] || '';
+      } catch (e) { /* on réessaiera au prochain lancement */ }
+    }
+  }
+  try { localStorage.setItem('popote_cimg', JSON.stringify(cache)); } catch (e) { }
+  apply(); emit('cimg');
+}
+
+/* Styles : plat complet, healthy, réconfortant, classique, ingrédients faciles */
+const AROMATIC = /\b(onions?|garlic|ginger|parsley|coriander|cilantro|basil|mint|thyme|rosemary|bay|dill|chives|lemons?|limes?|chill?i(es)?|shallots?|scallions?|sage|tarragon|lemongrass|spring onions?)\b/;
+const EURO = new Set(['Française', 'Belge', 'Italienne', 'Espagnole', 'Britannique', 'Irlandaise', 'Néerlandaise', 'Allemande', 'Suisse', 'Autrichienne', 'Portugaise', 'Grecque', 'Polonaise', 'Américaine', 'Canadienne']);
+const _styles = new WeakMap();
+function styleSet(r) {
+  if (_styles.has(r)) return _styles.get(r);
+  const s = new Set(r.styles || []);
+  if (r.src === 'classic') s.add('easy');
+  else {
+    const rows = r.ings.map(i => ({ n: norm(i.n), l: lookupEn(i.n) }));
+    const aisle = x => x.l ? x.l.e.aisle : null;
+    const protein = rows.some(x => ['viande', 'poisson', 'charc'].includes(aisle(x)) || /\b(eggs?|tofu|chickpeas|lentils|beans|paneer|halloumi)\b/.test(x.n));
+    const starch = rows.some(x => (aisle(x) === 'pates' && !/sauce|passata|tomato|pesto|puree/.test(x.n)) || /\b(potato(es)?|bread|baguette|tortillas?|noodles|gnocchi|couscous|quinoa|rice|pasta|spaghetti|naan|pitta)\b/.test(x.n));
+    const veg = rows.filter(x => (aisle(x) === 'leg' && !AROMATIC.test(x.n)) || /\b(peas|spinach|sweetcorn|green beans|broccoli)\b/.test(x.n)).length;
+    const unknown = rows.filter(x => !x.l).length, monde = rows.filter(x => aisle(x) === 'monde').length;
+    const heavy = rows.filter(x => /\b(double cream|heavy cream|cream|butter|cheese|cheddar|parmesan|mozzarella|bacon|sausages?|pastry|sugar|mayonnaise|lard|suet|chips|condensed)\b/.test(x.n)).length + (/deep[- ]?fr|deep fat/i.test(r.instr) ? 2 : 0);
+    const main = TYPE_TEST.main(r);
+    if (main && protein && starch && veg >= 1) s.add('complete');
+    if (main && veg >= 2 && heavy <= 1) s.add('healthy');
+    if (main && /stew|casserole|gratin|bake|pie\b|lasagn|mash|pur[ée]e|soup|chili|risotto|macaroni|bourguignon|hotpot|roast|braise|meatball|sausage|shepherd|cottage|goulash|parmentier|curry|pot\b/i.test(r.name)) s.add('comfort');
+    if (unknown === 0 && monde === 0) s.add('easy');
+    if (main && s.has('easy') && r.ings.length <= 11 && EURO.has((cuisineOf(r) || [])[0])) s.add('classic');
+  }
+  _styles.set(r, s); return s;
 }
 function getRecipe(id) {
   return DB.byId.get(id) || S.favorites[id] || (S.meals.find(m => m.recipe.id === id) || {}).recipe || SPOON.cache.get(id);
@@ -434,6 +489,8 @@ function frToEn(term) {
   return [...out];
 }
 const MEAT_AISLES = new Set(['viande', 'poisson', 'charc']);
+/* Ce qui n'est pas un vrai plat : pains, sauces, boissons, biscuits… */
+const NOT_DISH = /\b(breads?|naan|pitta|pita|flatbreads?|chapati|paratha|dough|simit|bagels?|pretzels?|chutney|jam|marmalade|pickles?|syrup|smoothie|drink|juice|lemonade|punch|tea|coffee|biscuits?|cookies?|cakes?|muffins?|scones?|cupcakes?|brownies?|fudge|toffee|candy|sweets|crackers?|dip|spread|seasoning|spice mix|porridge|bread pudding)\s*$/i;
 function isVeg(r) {
   if (r.veg !== undefined) return r.veg;
   if (r.cat === 'Vegetarian' || r.cat === 'Vegan') return true;
@@ -442,7 +499,7 @@ function isVeg(r) {
 }
 function hasIng(r, terms) { return r.ings.some(i => { const n = norm(i.n); return terms.some(t => n.includes(t)); }); }
 const TYPE_TEST = {
-  main: r => !['Dessert', 'Breakfast', 'Side', 'Starter'].includes(r.cat) && !/dessert|breakfast|side dish|appetizer|snack|drink|sauce/i.test(r.cat),
+  main: r => !['Dessert', 'Breakfast', 'Side', 'Starter'].includes(r.cat) && !/dessert|breakfast|side dish|appetizer|snack|drink|sauce/i.test(r.cat) && (r.src === 'classic' || !NOT_DISH.test(r.name)),
   chicken: r => r.cat === 'Chicken' || hasIng(r, ['chicken']),
   beef: r => r.cat === 'Beef' || hasIng(r, ['beef', 'steak', 'brisket', 'oxtail']),
   pork: r => r.cat === 'Pork' || hasIng(r, ['pork', 'bacon', 'ham', 'sausage', 'chorizo', 'pancetta']),
@@ -461,7 +518,7 @@ const TYPE_TEST = {
 function difficulty(r) { const n = r.ings.length; return n <= 8 && r.time <= 35 ? 1 : n >= 14 || r.time > 90 ? 3 : 2; }
 const DIFF_LABEL = ['', 'Facile', 'Moyen', 'Élaboré'];
 
-function newCriteria() { return { types: ['main'], cuisines: [], maxTime: 0, easy: false, include: [], exclude: [], keyword: '', favOnly: false, sort: 'mix' }; }
+function newCriteria() { return { types: ['main'], styles: [], cuisines: [], maxTime: 0, easy: false, include: [], exclude: [], keyword: '', favOnly: false, sort: 'mix' }; }
 
 function searchLocal(c, pool) {
   const recent = F('avoidRecent') ? new Set(S.history.filter(h => Date.now() - h.t < 21 * DAY).map(h => h.id)) : new Set();
@@ -477,6 +534,7 @@ function searchLocal(c, pool) {
       if (main && !TYPE_TEST.main(r) && !others.some(t => ['dessert', 'breakfast', 'side', 'starter'].includes(t) && TYPE_TEST[t](r))) return false;
       if (others.length && !others.some(t => TYPE_TEST[t] && TYPE_TEST[t](r))) return false;
     }
+    if (c.styles && c.styles.length) { const st = styleSet(r); if (!c.styles.every(s => st.has(s))) return false; }
     if (c.cuisines.length) { const cu = cuisineOf(r); if (!cu || !c.cuisines.includes(cu[0])) return false; }
     if (c.maxTime && r.time > c.maxTime) return false;
     if (c.easy && difficulty(r) > 1) return false;
@@ -492,7 +550,12 @@ function searchLocal(c, pool) {
   if (c.sort === 'fast') res.sort((a, b) => a.time - b.time);
   else if (c.sort === 'few') res.sort((a, b) => a.ings.length - b.ings.length);
   else if (c.sort === 'az') res.sort((a, b) => titleFr(a).localeCompare(titleFr(b), 'fr'));
-  else { shuffle(res); res.sort((a, b) => (S.favorites[b.id] ? 1 : 0) - (S.favorites[a.id] ? 1 : 0)); }
+  else {
+    // Mélangé, mais favoris puis classiques d'abord (tri stable : le mélange est gardé dans chaque groupe)
+    const cf = F('classicsFirst');
+    const rank = r => (S.favorites[r.id] ? 4 : 0) + (cf && r.src === 'classic' ? 2 : 0) + (cf && styleSet(r).has('classic') ? 1 : 0);
+    shuffle(res); res.sort((a, b) => rank(b) - rank(a));
+  }
   return res;
 }
 
