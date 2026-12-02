@@ -1,6 +1,6 @@
 /* Popote – service worker : app utilisable hors connexion */
-const VERSION = 'popote-v3';
-const SHELL = ['./', 'index.html', 'js/data.js', 'js/classics.js', 'js/engine.js', 'js/online.js', 'js/ui.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'popote-v4';
+const SHELL = ['./', 'index.html', 'js/data.js', 'js/classics.js', 'js/engine.js', 'js/concepts.js', 'js/online.js', 'js/ui.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
