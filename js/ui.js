@@ -300,15 +300,20 @@ const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
 /* ---------- Chercher un plat précis (app + en ligne + création) ---------- */
 const findBar = (q, attr = 'data-findq') => `<div class="search" style="margin:0"><input class="field" ${attr} value="${esc(q || '')}" placeholder="Nom d’un plat : croque-monsieur, couscous…" enterkeyhint="search" autocomplete="off">${I.search}</div>`;
-function mountFinder(box, q, { onOpen, bleed }) {
+function mountFinder(box, q, { onOpen, bleed, onRefine }) {
   const local = searchByName(q).slice(0, 60);
   const g = bleed ? 'style="margin:0 -16px"' : '';
-  box.innerHTML = `${local.length ? `<div class="sec-title">📱 Dans l’app <small style="font-weight:600;color:var(--muted)">${local.length}</small></div><div data-loc ${g}></div>` : ''}
+  const A = analyzeQuery(q); const sug = suggestionsFor(A);
+  const known = A.groups.filter(x => x.c);
+  box.innerHTML = `${known.length ? `<div style="font-size:13px;color:var(--muted);margin:12px 2px 0">🧠 Compris : ${A.groups.map(x => x.c ? `<b style="color:var(--text)">${x.c.e} ${esc(x.c.l)}</b>` : `« ${esc(x.label)} »`).join(' + ')}</div>` : ''}
+    ${sug.length && onRefine ? `<div class="chips scroll" style="margin:10px -16px 0;padding:0 16px">${sug.map(s => `<button class="chip" data-sug="${esc(s)}">💡 ${esc(s)}</button>`).join('')}</div>` : ''}
+    ${local.length ?`<div class="sec-title">📱 Dans l’app <small style="font-weight:600;color:var(--muted)">${local.length}</small></div><div data-loc ${g}></div>` : ''}
     <div class="sec-title">🌐 Trouvé en ligne</div><div data-onl ${g}><div class="loader">Recherche de « ${esc(q)} » en ligne…</div></div>
     <div class="finder-box" style="text-align:center;margin-top:18px"><b>Pas ce que vous cherchez ?</b><p>Créez la recette en 30 secondes : tapez ou collez la liste d’ingrédients (depuis n’importe quel site ou livre). Elle sera rangée par rayon dans la liste de courses.</p>
       <button class="btn block" data-create style="margin-top:10px">✍️ Créer ma recette « ${esc(q)} »</button></div><div style="height:16px"></div>`;
   if (local.length) mountGrid(box.querySelector('[data-loc]'), local, { onOpen });
   box.querySelector('[data-create]').onclick = () => openRecipeEditor({ name: q, nameFr: q, ings: [] }, onOpen);
+  $$('[data-sug]', box).forEach(b => b.onclick = () => onRefine(b.dataset.sug));
   const ob = box.querySelector('[data-onl]');
   searchOnline(q).then(list => {
     if (!document.body.contains(ob)) return;
@@ -322,7 +327,10 @@ function openFinderSheet(q, onOpen) {
   const sh = openSheet({ full: true, title: '🔎 Chercher un plat' });
   sh.body.innerHTML = `${findBar(q)}<div data-fres></div>`;
   const inp = sh.body.querySelector('[data-findq]');
-  const run = () => { const v = inp.value.trim(); if (v.length < 2) return; inp.blur(); mountFinder(sh.body.querySelector('[data-fres]'), v, { onOpen: r => onOpen(r, sh), bleed: true }); };
+  const run = () => {
+    const v = inp.value.trim(); if (v.length < 2) return; inp.blur();
+    mountFinder(sh.body.querySelector('[data-fres]'), v, { onOpen: r => onOpen(r, sh), bleed: true, onRefine: t => { inp.value = t; run(); sh.body.scrollTop = 0; } });
+  };
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
   if (q && q.trim().length >= 2) run(); else setTimeout(() => inp.focus(), 350);
   return sh;
@@ -678,8 +686,7 @@ function drawRecipeResults() {
   let list;
   if (mine) list = searchLocal({ ...c, favOnly: false }, Object.values(S.mine || {}));
   else if (kw.length >= 2) { // le nom du plat d'abord (tous les mots), puis les autres correspondances
-    const words = queryWords(kw);
-    const named = searchLocal({ ...c, keyword: '' }).map(r => [r, scoreRecipe(r, words)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+    const named = rankSmart(searchLocal({ ...c, keyword: '' }), analyzeQuery(kw));
     const set = new Set(named);
     list = named.concat(searchLocal(c).filter(r => !set.has(r)));
   } else list = searchLocal(c);
