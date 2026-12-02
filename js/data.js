@@ -180,7 +180,27 @@ mascarpone|mascarpone|cremerie|🧀
 puff pastry|pâte feuilletée|cremerie|🥐
 shortcrust pastry|pâte brisée|cremerie|🥧
 filo pastry|pâte filo|cremerie|🥐
-cheese,grated cheese|fromage|fromage|🧀
+cheese|fromage|fromage|🧀
+grated cheese,grated emmental,shredded cheese|fromage râpé|fromage|🧀
+reblochon|reblochon|fromage|🧀
+apple sauce,applesauce,apple compote|compote de pommes|conserve|🍎
+brown beer,dark beer|bière brune|boisson|🍺
+gingerbread|pain d'épices|petitdej|🍞
+frozen chips,french fries,fries|frites (surgelées ou fraîches)|surg|🍟
+mixed mince,pork and beef mince|haché porc et bœuf|viande|🥩
+liege syrup|sirop de Liège|petitdej|🍯
+vol-au-vent cases,vol au vent cases|bouchées feuilletées (vol-au-vent)|boul|🥐
+chicory,endives,endive,belgian endive|chicons|leg|🥬
+sliced bread|pain de mie|boul|🍞
+filet americain|filet américain|charc|🥩
+turkey escalope,turkey escalopes|escalopes de dinde|viande|🦃
+cordon bleu|cordons bleus|viande|🍗
+breaded fish,fish fingers|poisson pané|surg|🐟
+croutons|croûtons|boul|🍞
+smoked sausage|saucisse fumée|charc|🌭
+frankfurters|saucisses de Francfort|charc|🌭
+pork roast|rôti de porc|viande|🐖
+pizza dough|pâte à pizza|cremerie|🍕
 cheddar cheese,cheddar,mature cheddar|cheddar|fromage|🧀
 parmesan,parmesan cheese,parmigiano reggiano|parmesan|fromage|🧀
 mozzarella,mozzarella balls,buffalo mozzarella|mozzarella|fromage|🧀
@@ -576,6 +596,15 @@ const DISH_TYPES = [
   { id: 'dessert',  label: 'Dessert',        emoji: '🍰' }
 ];
 
+/* Styles de plats (filtres) */
+const DISH_STYLES = [
+  { id: 'classic',  label: 'Classique & simple', emoji: '⭐' },
+  { id: 'complete', label: 'Plat complet',       emoji: '🍽️' },
+  { id: 'comfort',  label: 'Réconfortant',       emoji: '🛋️' },
+  { id: 'healthy',  label: 'Healthy / léger',    emoji: '🥗' },
+  { id: 'easy',     label: 'Ingrédients faciles', emoji: '🛒' }
+];
+
 /* Mots descriptifs fréquents dans les mesures */
 const DESCRIPTORS = {
   'chopped': 'haché', 'finely chopped': 'finement haché', 'roughly chopped': 'grossièrement haché', 'sliced': 'émincé',
@@ -623,6 +652,7 @@ const TEXT_LABELS = {
 };
 
 const FEATURES = [
+  ['classicsFirst', 'Mettre les classiques en avant', 'Les plats simples et connus (belges, français…) apparaissent en premier.', true],
   ['translate', 'Traduction automatique en français', 'Titres, ingrédients et étapes des recettes traduits en ligne.', true],
   ['metric', 'Unités métriques', 'Convertit cups, oz, lb… en g / ml.', true],
   ['staples', 'Ignorer les basiques', 'Sel, poivre, eau… ne sont pas ajoutés à la liste.', true],
