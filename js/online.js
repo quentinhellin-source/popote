@@ -137,6 +137,7 @@ function parseWikibook(title, raw, lang, thumbUrl) {
   let cat = 'Plat';
   if (/dessert|g[âa]teau|p[âa]tisserie|cakes?\b|cookies?|biscuits?|confiserie|candy|sweets?|tartes? sucr|cr[èe]mes? dessert|glaces?/i.test(allCats)) cat = 'Dessert';
   else if (/boissons?|drinks?|beverages?|cocktails?/i.test(allCats)) cat = 'Drink';
+  else if (/\bpains?\b|breads?\b|viennoiseries?|flatbreads?|p[âa]tes? de base|doughs?\b/i.test(allCats) && !/plat principal|main dish/i.test(allCats)) cat = 'Bread';
   else if (/sauces?\b|condiments?|dips?\b|spreads?/i.test(allCats) && !/plat/i.test(allCats)) cat = 'Sauce';
   else if (/accompagnements?|side dish/i.test(allCats)) cat = 'Side';
   else if (/petit[- ]d[ée]jeuner|breakfast/i.test(allCats)) cat = 'Breakfast';
@@ -148,10 +149,11 @@ function parseWikibook(title, raw, lang, thumbUrl) {
   const img = thumbUrl || (file ? 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(file[1].trim().replace(/ /g, '_')) + '?width=640' : '');
   const name = title.replace(/^Livre de cuisine\//, '').replace(/^Cookbook:/, '').replace(/\s*\((\d+)\)$/, ' (variante $1)').replace(/_/g, ' ');
   const instr = steps.join('\n');
+  const intro = wikiText(raw.split(/\n=+[^=\n]+=+/)[0].replace(/\{\{[^{}]*\}\}/g, '')).slice(0, 400);
   const r = {
     id: 'wb' + lang + '-' + norm(name).replace(/ /g, '-').slice(0, 60), src: 'wikibooks', name, cat, area, img,
     instr, tags: 'en ligne', yt: '', link: `https://${lang}.wikibooks.org/wiki/` + encodeURIComponent(title.replace(/ /g, '_')),
-    ings, serv: serv || 4, time: time ? clamp(Math.round(time / 5) * 5, 5, 600) : estimateTime(instr, ings.length), est: !time, emoji: '🌐'
+    kw: (allCats + ' ' + intro).slice(0, 700), ings, serv: serv || 4, time: time ? clamp(Math.round(time / 5) * 5, 5, 600) : estimateTime(instr, ings.length), est: !time, emoji: '🌐'
   };
   if (lang === 'fr') { r.nameFr = name; r.fr = true; }
   return r;
@@ -176,11 +178,11 @@ function parseEnLine(line, serv) {
 
 async function wbSearch(lang, q) {
   const ns = lang === 'en' ? '&srnamespace=102' : '';
-  const url = `https://${lang}.wikibooks.org/w/api.php?action=query&format=json&origin=*&list=search&srlimit=30${ns}&srsearch=` + encodeURIComponent(q);
+  const url = `https://${lang}.wikibooks.org/w/api.php?action=query&format=json&origin=*&list=search&srlimit=20${ns}&srsearch=` + encodeURIComponent(q);
   const j = await (await fetch(url)).json();
   return ((j.query && j.query.search) || []).map(s => s.title)
     .filter(t => lang === 'en' ? /^Cookbook:/.test(t) && !/Cookbook:(Cuisine|Recipes|Table|Ingredients|Equipment|Cooking techniques)/i.test(t)
-      : /^Livre de cuisine\//.test(t) && !/\/(Liste|Index|Cuisine |Recettes |Intersection|Catégorie|Sommaire|Bibliographie)/i.test(t));
+      : /^Livre de cuisine\//.test(t) && !/\/(Liste|Index|Cuisine |Recettes |Intersection|Catégorie|Sommaire|Bibliographie)|, /i.test(t));
 }
 async function wbFetch(lang, titles) {
   if (!titles.length) return [];
@@ -206,41 +208,126 @@ const stemW = w => w.length > 4 ? w.replace(/(es|s|x)$/, '') : w;
 function queryWords(q) { return norm(q).split(' ').filter(w => w.length > 1 && !STOP.has(w)).map(stemW); }
 const _alts = new Map();
 const altsOf = w => { if (!_alts.has(w)) _alts.set(w, [...new Set([w, ...frToEn(w).map(norm)])].filter(a => a.length > 1)); return _alts.get(w); };
-function scoreRecipe(r, words) {
-  if (!words.length) return 0;
-  const nameHay = norm(titleFr(r) + ' ' + r.name + ' ' + (r.nameFr || ''));
-  const ingHay = norm(r.ings.map(i => i.fr ? i.n : (((lookupEn(i.n) || {}).e || {}).fr || TR.get('i:' + norm(i.n)) || '') + ' ' + i.n).join(' '));
-  let name = 0, ing = 0;
-  for (const w of words) {
-    const alts = altsOf(w);
-    if (alts.some(a => nameHay.includes(a))) name++;
-    else if (alts.some(a => ingHay.includes(a))) ing++;
+for (const w of ['plat', 'plats', 'idee', 'idees', 'envie', 'truc', 'trucs', 'bon', 'bonne', 'bons', 'mon', 'ma', 'mes', 'qui', 'que', 'soir', 'midi', 'ce', 'cette', 'genre', 'style', 'type', 'recettes', 'dish', 'recipe', 'very', 'tres']) STOP.add(w);
+
+/* ---------- Compréhension de la recherche (déduction par concepts) ---------- */
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
   }
-  if (!name || name + ing < Math.ceil(words.length * 0.67)) return 0;
-  return name * 10 + ing * 3 - (name === words.length ? 0 : 2) + (r.src === 'classic' ? 2 : 0) + (r.src === 'mine' ? 3 : 0);
+  return prev[b.length];
 }
+function analyzeQuery(q) {
+  let s = ' ' + norm(q) + ' ';
+  const groups = [];
+  const add = (c, lit) => { let g = groups.find(x => x.c === c); if (!g) groups.push(g = { c, lit: [] }); g.lit.push(lit); };
+  for (const c of CONCEPTS) for (const k of c.keys) if (k.includes(' ') && s.includes(' ' + k + ' ')) { add(c, k); s = s.replace(' ' + k + ' ', ' '); }
+  for (const w of s.trim().split(' ')) {
+    if (!w || w.length < 2 || STOP.has(w)) continue;
+    let c = CONCEPTS.find(x => x.keys.includes(w)) || CONCEPTS.find(x => x.keys.includes(stemW(w)));
+    if (!c && w.length >= 5) { // faute de frappe : « mexiquain », « lazagne »…
+      let best = null, bd = 9, bk = '';
+      for (const x of CONCEPTS) for (const k of x.keys) { if (k.includes(' ') || k.length < 5) continue; const d = lev(w, k); if (d < bd) { bd = d; best = x; bk = k; } }
+      if (best && bd <= (w.length >= 8 ? 2 : 1)) { add(best, bk); continue; }
+    }
+    if (c) add(c, w); else groups.push({ c: null, lit: [w], terms: altsOf(stemW(w)), label: w });
+  }
+  for (const g of groups) if (g.c) { g.terms = [...new Set([...g.c.mt, ...g.lit.map(stemW)])]; g.label = g.c.l; }
+  return { q, groups, hasDessert: groups.some(g => g.c && g.c.kind === 'dessert') };
+}
+const _hay = new WeakMap();
+function hayOf(r) {
+  const t = titleFr(r); let h = _hay.get(r);
+  if (h && h.t === t) return h;
+  const cu = cuisineOf(r);
+  h = {
+    t, name: ' ' + norm(t + ' ' + r.name + ' ' + (r.nameFr || '')) + ' ',
+    area: ' ' + norm((r.area || '') + ' ' + (cu ? cu[0] : '')) + ' ',
+    ings: ' ' + norm(r.ings.map(i => i.fr ? i.n : (((lookupEn(i.n) || {}).e || {}).fr || '') + ' ' + i.n).join(' ')) + ' ',
+    kw: ' ' + norm((r.tags || '') + ' ' + (r.cat || '') + ' ' + (CATS[r.cat] || '') + ' ' + (r.kw || '')) + ' '
+  };
+  _hay.set(r, h); return h;
+}
+const WORD_ONLY = new Set(['wrap', 'taco', 'bowl', 'pie', 'tart', 'roast', 'mix', 'dip', 'nem', 'cari', 'pate', 'croque', 'club', 'toast']);
+const hit = (hay, t) => t.length <= 3 || WORD_ONLY.has(t) ? hay.includes(' ' + t + ' ') || hay.includes(' ' + t + 's ') : t.length === 4 ? hay.includes(' ' + t) : hay.includes(t);
+function groupScore(r, g, h) {
+  if (g.c && g.c.test) { try { return g.c.test(r) ? 6 : 0; } catch (e) { return 0; } }
+  const lit = g.lit.some(l => hit(h.name, stemW(l))) ? 4 : 0; // le mot exact tapé compte plus
+  if (g.terms.some(t => hit(h.name, t))) return 10 + lit;
+  if (g.c && g.c.kind === 'cuisine' && g.terms.some(t => hit(h.area, t))) return 8;
+  if (g.terms.some(t => hit(h.ings, t))) return !g.c ? 6 : g.c.kind === 'ing' ? 7 : 3;
+  if (g.terms.some(t => hit(h.kw, t))) return 4;
+  return 0;
+}
+/* Note d'une recette pour une recherche analysée (null = hors sujet) */
+function smartScore(r, A) {
+  if (!r || !A.groups.length) return null;
+  const h = hayOf(r);
+  let total = 0, matched = 0, core = 0;
+  for (const g of A.groups) { const s = groupScore(r, g, h); if (s > 0) { matched++; total += s; if (!g.c || g.c.kind !== 'style') core++; } }
+  const n = A.groups.length;
+  if (!matched || matched < (n <= 2 ? 1 : Math.ceil(n * 0.5))) return null;
+  if (!core && A.groups.some(g => !g.c || g.c.kind !== 'style')) return null;
+  if (!A.hasDessert && (/^(Dessert|Drink|Sauce|Bread)$/.test(r.cat) || NOT_DISH.test(r.name) || /\b(sauce|dressing|marinade|lemonade|seasoning|mix)$/i.test(r.name) || /^((flour |corn )?tortillas?( de (bl[ée]|ma[iï]s|farine))?|p[âa]te à .*|pain .*)$/i.test(r.name))) total -= 60;
+  total += r.src === 'mine' ? 3 : r.src === 'classic' ? 2 : r.fr ? 1 : 0;
+  return matched * 100 + total;
+}
+function rankSmart(pool, A) { return pool.map(r => [r, smartScore(r, A)]).filter(x => x[1] !== null).sort((a, b) => b[1] - a[1]).map(x => x[0]); }
 /* Dans l'app : classiques, recettes perso, TheMealDB, favoris */
 function searchByName(q) {
-  const words = queryWords(q); if (!words.length) return [];
-  const pool = [...DB.recipes, ...Object.values(S.favorites).filter(f => f && !DB.byId.has(f.id))];
-  return pool.map(r => [r, scoreRecipe(r, words)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const A = analyzeQuery(q); if (!A.groups.length) return [];
+  return rankSmart([...DB.recipes, ...Object.values(S.favorites).filter(f => f && !DB.byId.has(f.id))], A);
 }
-/* En ligne : Wikilivres français puis anglais */
+/* Idées liées à la recherche (« wrap mexicain » → Burrito, Fajitas, Tacos…) */
+function suggestionsFor(A) {
+  const ing = A.groups.find(g => g.c && g.c.kind === 'ing');
+  const base = [...A.groups.filter(g => g.c && (g.c.kind === 'dish' || g.c.kind === 'dessert')), ...A.groups.filter(g => g.c && g.c.kind === 'cuisine')];
+  const out = [];
+  for (const g of base) for (const s of g.c.sug) { const t = ing && !norm(s).includes(norm(ing.c.l)) ? s + ' ' + ing.c.l : s; if (!out.includes(t) && norm(t) !== norm(A.q)) out.push(t); }
+  return out.slice(0, 8);
+}
+/* En ligne : plusieurs recherches déduites, Wikilivres français et anglais */
+const uniqQ = a => [...new Map(a.filter(Boolean).map(x => [norm(x), x.trim()])).values()];
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+function interleave(lists, max) { const out = [], seen = new Set(); for (let i = 0; out.length < max && lists.some(l => l.length > i); i++) for (const l of lists) if (l[i] && !seen.has(l[i]) && out.length < max) { seen.add(l[i]); out.push(l[i]); } return out; }
 const _onlineCache = new Map();
 async function searchOnline(q) {
   const key = norm(q); if (_onlineCache.has(key)) return _onlineCache.get(key);
   if (!navigator.onLine) throw new Error('offline');
-  const words = queryWords(q);
-  const [fr, en] = await Promise.all([
-    wbSearch('fr', q).then(t => wbFetch('fr', t)).catch(() => []),
-    toEnglish(q).then(qe => wbSearch('en', qe)).then(t => wbFetch('en', t)).catch(() => [])
-  ]);
+  const A = analyzeQuery(q);
+  const of = k => A.groups.filter(g => g.c && (Array.isArray(k) ? k.includes(g.c.kind) : g.c.kind === k));
+  const dish = of(['dish', 'dessert']), cui = of('cuisine'), ing = of('ing'), sty = of('style').filter(g => g.c.enq.length);
+  const unk = A.groups.filter(g => !g.c).map(g => g.lit[0]);
+  const qEn = await withTimeout(toEnglish(q), 2500).catch(() => q);
+  const dFr = dish.flatMap(g => uniqQ([...g.lit, ...g.c.frq]).slice(0, 4)), dEn = dish.flatMap(g => g.c.enq.slice(0, 6));
+  const iFr = ing.map(g => g.c.frq[0]), iEn = ing.map(g => g.c.enq[0]);
+  const extraFr = unk.join(' '), extraEn = unk.length ? (await Promise.all(unk.map(w => withTimeout(toEnglish(w), 2000).catch(() => w)))).join(' ') : '';
+  const frQ = uniqQ([q,
+    ...dFr.map(d => [d, iFr[0], extraFr].filter(Boolean).join(' ')),
+    ...(dish.length ? [] : cui.flatMap(g => [...g.c.frq.slice(0, 2), ...g.c.sug.slice(0, 2)])),
+    ...(dish.length || cui.length ? [] : iFr.map(i => [i, extraFr].filter(Boolean).join(' '))),
+    ...sty.map(g => [g.c.frq[0], dFr[0] || iFr[0] || extraFr].filter(Boolean).join(' '))]).slice(0, 8);
+  const enQ = uniqQ([qEn,
+    ...dEn.map(d => [iEn[0], d, extraEn].filter(Boolean).join(' ')),
+    ...(dish.length && cui.length ? cui.map(g => g.c.enq[0] + ' ' + dEn[0]) : []),
+    ...(dish.length ? [] : cui.flatMap(g => [...g.c.enq.slice(0, 2), ...g.c.sug.slice(0, 3)])),
+    ...(dish.length || cui.length ? [] : iEn.map(i => [i, extraEn].filter(Boolean).join(' '))),
+    ...sty.map(g => [g.c.enq[0], dEn[0] || iEn[0] || extraEn].filter(Boolean).join(' '))]).slice(0, 10);
+  const run = async (lang, qs, max) => {
+    const lists = await Promise.all(qs.map(x => wbSearch(lang, x).catch(() => [])));
+    const titles = interleave(lists, max);
+    const parts = []; for (let i = 0; i < titles.length; i += 40) parts.push(wbFetch(lang, titles.slice(i, i + 40)).catch(() => []));
+    return (await Promise.all(parts)).flat();
+  };
+  const [fr, en] = await Promise.all([run('fr', frQ, 60), run('en', enQ, 80)]);
   const seen = new Set(); const all = [];
   for (const r of [...fr, ...en]) { const k = norm(titleFr(r)); if (seen.has(k)) continue; seen.add(k); ONLINE.set(r.id, r); all.push(r); }
-  // Les anglais : on demande la traduction du titre
-  if (F('translate')) for (const r of en) if (!r.nameFr) TR.want('t:' + r.name, r.name);
-  const scored = all.map(r => [r, scoreRecipe(r, words) + (r.fr ? 4 : 0)]);
-  const out = scored.filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const out = rankSmart(all, A);
+  if (F('translate')) for (const r of out.slice(0, 40)) if (!r.nameFr) TR.want('t:' + r.name, r.name);
   _onlineCache.set(key, out);
   return out;
 }
