@@ -46,6 +46,7 @@ function defaultState() {
     meals: [],
     list: [],
     favorites: {},
+    mine: {},
     history: [],
     lastCriteria: null,
     settings: {
@@ -322,6 +323,15 @@ function scaledIngredients(recipe, servings) {
   const f = servings / (recipe.serv || 4);
   return recipe.ings.map(i => {
     const p = parseMeasure(i.m, i.n);
+    if (i.fr) { // ingrédient écrit en français (recettes en ligne FR, recettes perso)
+      const q = p.q !== null ? p.q * f : null;
+      const qty = q !== null ? niceNum(p.u === 'piece' || p.u === '' ? Math.round(q * 4) / 4 : q, p.u) : '';
+      const l = lookupFr(i.n);
+      const key = l && l.e ? l.e.key : 'fr:' + singular(norm(i.n));
+      const aisle = S.settings.aisleOverrides[key] || (l ? l.aisle : 'divers');
+      const emoji = l ? l.emoji : (S.settings.aisles.find(a => a.id === aisle) || {}).emoji || '🛒';
+      return { en: l && l.e ? l.e.key : '', key, fr: i.n, q, u: p.u, qty, desc: '', aisle, emoji, raw: i.m };
+    }
     const q = p.q !== null ? p.q * f : null;
     let qty = q !== null ? niceNum(p.u === 'piece' || p.u === '' ? Math.round(q * 4) / 4 : q, p.u) : '';
     const desc = descFr(p.txt);
@@ -333,7 +343,7 @@ function scaledIngredients(recipe, servings) {
 /* ---------- Base de recettes (TheMealDB + Spoonacular) ---------- */
 const DB = { recipes: [], byId: new Map(), loaded: false, loading: false, progress: 0, error: null, updated: 0 };
 function estimateTime(instr, n) {
-  let sum = 0; const re = /(\d+(?:\.\d+)?)\s*(?:-|–|to)?\s*(\d+)?\s*(hours?|hrs?|minutes?|mins?)\b/gi; let m;
+  let sum = 0; const re = /(\d+(?:\.\d+)?)\s*(?:-|–|to|à)?\s*(\d+)?\s*(hours?|hrs?|heures?|minutes?|mins?)\b/gi; let m;
   while ((m = re.exec(instr || ''))) { const v = +(m[2] || m[1]); sum += /^h/i.test(m[3]) ? v * 60 : v; }
   const prep = 8 + n * 1.2;
   let t = sum ? sum * 0.85 + prep : 20 + n * 2;
@@ -375,8 +385,10 @@ async function loadRecipes(force) {
   DB.loading = false; DB.loaded = true; emit('db');
 }
 const CLASSICS = buildClassics();
+const ONLINE = new Map(); // recettes trouvées en ligne pendant la session
 function setRecipes(list) {
-  DB.recipes = [...CLASSICS, ...list]; DB.byId = new Map(DB.recipes.map(r => [r.id, r]));
+  if (list) DB.base = list;
+  DB.recipes = [...Object.values(S.mine || {}), ...CLASSICS, ...(DB.base || [])]; DB.byId = new Map(DB.recipes.map(r => [r.id, r]));
   for (const f of Object.values(S.favorites)) if (f && !DB.byId.has(f.id)) DB.byId.set(f.id, f);
 }
 setRecipes([]);
@@ -434,7 +446,7 @@ function styleSet(r) {
   _styles.set(r, s); return s;
 }
 function getRecipe(id) {
-  return DB.byId.get(id) || S.favorites[id] || (S.meals.find(m => m.recipe.id === id) || {}).recipe || SPOON.cache.get(id);
+  return DB.byId.get(id) || (S.mine || {})[id] || ONLINE.get(id) || S.favorites[id] || (S.meals.find(m => m.recipe.id === id) || {}).recipe || SPOON.cache.get(id);
 }
 const cuisineOf = r => CUISINES[r.area] || (r.area ? [r.area, ''] : null);
 function cuisineList() {
@@ -526,7 +538,7 @@ function searchLocal(c, pool) {
   const exc = c.exclude.map(t => ({ t: norm(t), en: frToEn(t) }));
   const kw = norm(c.keyword); const kwEn = kw ? frToEn(c.keyword) : [];
   const src = pool || (c.favOnly ? Object.values(S.favorites) : DB.recipes);
-  const matchIng = (r, x) => r.ings.some(i => { const n = norm(i.n); return x.en.some(e => n.includes(e)) || norm(ingFr(i.n)).includes(x.t); });
+  const matchIng = (r, x) => r.ings.some(i => { const n = norm(i.n); return x.en.some(e => n.includes(e)) || norm(i.fr ? i.n : ingFr(i.n)).includes(x.t); });
   let res = src.filter(r => {
     if (!r) return false;
     if (c.types.length) {
@@ -560,7 +572,7 @@ function searchLocal(c, pool) {
 }
 
 /* ---------- Planning ---------- */
-function snapshotRecipe(r) { const { id, src, name, nameFr, cat, area, img, instr, tags, yt, link, ings, serv, time, est, veg, vegan } = r; return { id, src, name, nameFr: nameFr || TR.get('t:' + name), cat, area, img, instr, tags, yt, link, ings, serv, time, est, veg, vegan }; }
+function snapshotRecipe(r) { const { id, src, name, nameFr, fr, emoji, cat, area, img, instr, tags, yt, link, ings, serv, time, est, veg, vegan } = r; return { id, src, name, nameFr: nameFr || TR.get('t:' + name), fr, emoji, cat, area, img, instr, tags, yt, link, ings, serv, time, est, veg, vegan }; }
 function addMeal(recipe, { date = null, servings = S.settings.servings, slot = null } = {}) {
   const meal = { id: uid(), recipe: snapshotRecipe(recipe), servings, date, slot, cooked: false, inList: false, created: Date.now() };
   S.meals.push(meal);
@@ -590,7 +602,7 @@ function addMealToList(meal, onlyKeys) {
   let n = 0; const keys = [];
   for (const r of rows) {
     if (onlyKeys ? !onlyKeys.has(r.key) : (F('staples') && r.staple)) continue;
-    addContribution(r.key, r.fr, r.en, { mealId: meal.id, label: titleFr(meal.recipe), q: r.q, u: r.u, txt: r.q === null ? (r.desc || r.raw) : '' });
+    addContribution(r.key, r.fr, r.en, { mealId: meal.id, label: titleFr(meal.recipe), q: r.q, u: r.u, txt: r.q === null ? (r.desc || r.raw) : '' }, { aisle: r.aisle, emoji: r.emoji });
     n++; keys.push(r.key);
   }
   meal.inList = true; meal.listKeys = keys; save();
@@ -600,12 +612,12 @@ function addRecipeToList(recipe, servings, onlyKeys) {
   const pseudo = { id: 'r' + uid(), recipe: snapshotRecipe(recipe), servings };
   return addMealToList(pseudo, onlyKeys);
 }
-function addContribution(key, fr, en, contrib) {
+function addContribution(key, fr, en, contrib, meta) {
   let item = S.list.find(i => i.key === key && !i.checked) || S.list.find(i => i.key === key);
   if (item && item.checked) { item.checked = false; item.contribs = item.contribs.filter(c => !c.done); }
   if (!item) {
-    const aisle = ingAisle(key, en || fr);
-    item = { id: uid(), key, name: fr, en, aisle, emoji: ingEmoji(en || fr, aisle), contribs: [], checked: false, manual: false, added: Date.now() };
+    const aisle = (meta && meta.aisle) || ingAisle(key, en || fr);
+    item = { id: uid(), key, name: fr, en, aisle, emoji: (meta && meta.emoji) || ingEmoji(en || fr, aisle), contribs: [], checked: false, manual: false, added: Date.now() };
     S.list.push(item);
   }
   item.contribs.push(contrib);
